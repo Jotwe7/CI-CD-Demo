@@ -1,0 +1,117 @@
+# =====================================================================
+# CI/CD-Pipeline mit GitHub Actions
+# ---------------------------------------------------------------------
+# Wird automatisch bei jedem Push (und Pull Request) auf "main"
+# ausgeführt und durchläuft 4 klassische Stufen:
+#
+#   1. Lint    -> Codequalität prüfen (flake8)
+#   2. Test    -> Unit-Tests + Coverage (pytest)
+#   3. Build   -> Docker-Image bauen
+#   4. Deploy  -> Image in die GitHub Container Registry (ghcr.io) pushen
+#
+# Die Stufen bauen aufeinander auf: schlägt eine fehl, stoppt alles.
+# =====================================================================
+
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # -------------------------------------------------------------
+  # STUFE 1: LINT – prüft den Code-Stil automatisch
+  # -------------------------------------------------------------
+  lint:
+    name: "1️⃣ Lint (Codequalität)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Abhängigkeiten installieren
+        run: pip install -r requirements.txt
+
+      - name: Flake8 ausführen
+        run: flake8 src/ tests/ --max-line-length=100
+
+  # -------------------------------------------------------------
+  # STUFE 2: TEST – führt alle Unit-Tests aus (läuft nur, wenn Lint ok war)
+  # -------------------------------------------------------------
+  test:
+    name: "2️⃣ Test (Unit-Tests)"
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Abhängigkeiten installieren
+        run: pip install -r requirements.txt
+
+      - name: Tests mit Coverage ausführen
+        run: pytest tests/ -v --cov=src --cov-report=term-missing
+
+  # -------------------------------------------------------------
+  # STUFE 3: BUILD – baut das Docker-Image (läuft nur, wenn Tests ok waren)
+  # -------------------------------------------------------------
+  build:
+    name: "3️⃣ Build (Docker-Image)"
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Docker-Image bauen
+        run: docker build -t calculator-app:${{ github.sha }} .
+
+      - name: Image testweise ausführen (Smoke-Test)
+        run: docker run --rm calculator-app:${{ github.sha }}
+
+  # -------------------------------------------------------------
+  # STUFE 4: DEPLOY – veröffentlicht das Image in der GitHub Container
+  # Registry (ghcr.io). Läuft NUR bei einem Push auf main, nicht bei PRs.
+  # Es wird kein extra Account/Secret benötigt – GITHUB_TOKEN reicht.
+  # -------------------------------------------------------------
+  deploy:
+    name: "4️⃣ Deploy (Container Registry)"
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Bei ghcr.io anmelden
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image bauen und pushen
+        run: |
+          IMAGE=ghcr.io/${{ github.repository }}/calculator-app
+          IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          docker build -t $IMAGE:latest -t $IMAGE:${{ github.sha }} .
+          docker push $IMAGE:latest
+          docker push $IMAGE:${{ github.sha }}
+
+      - name: Erfolgsmeldung
+        run: echo "🚀 Deployment erfolgreich! Image liegt in der GitHub Container Registry."
